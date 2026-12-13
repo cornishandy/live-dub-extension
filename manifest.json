@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Live Dub \u00b7 Korean, Japanese & more to English",
-  "version": "0.2.0",
-  "description": "Translate Korean, Japanese, or auto-detected tab audio into English speech, with independent volume controls and voice choices.",
+  "name": "Live Dub · Korean, Japanese & more to English",
+  "version": "0.3.0",
+  "description": "Translate Korean, Japanese, or auto-detected tab audio into English speech with Gemini Live or OpenAI Realtime, with independent volume controls and voice choices.",
   "minimum_chrome_version": "116",
   "permissions": [
     "activeTab",
@@ -11,7 +11,8 @@
     "storage"
   ],
   "host_permissions": [
-    "https://api.openai.com/*"
+    "https://api.openai.com/*",
+    "https://generativelanguage.googleapis.com/*"
   ],
   "background": {
     "service_worker": "background.js",
@@ -22,6 +23,6 @@
     "default_title": "Live Dub"
   },
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'; connect-src https://api.openai.com"
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src https://api.openai.com https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com"
   }
 }

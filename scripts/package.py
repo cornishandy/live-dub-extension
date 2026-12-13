@@ -6,8 +6,9 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 FILES = [
     'manifest.json', 'background.js', 'config.js', 'offscreen.html',
-    'offscreen.js', 'popup.html', 'popup.css', 'popup.js',
-    'README.md', 'PRIVACY.md', 'CHANGELOG.md',
+    'offscreen.js', 'gemini-session.js', 'pcm.js', 'audio-worklet.js',
+    'popup.html', 'popup.css', 'popup.js',
+    'README.md', 'PRIVACY.md', 'CHANGELOG.md', 'docs/PROVIDERS.md',
 ]
 version = json.loads((ROOT / 'manifest.json').read_text())['version']
 destination = ROOT / 'dist' / f'live-dub-extension-{version}.zip'

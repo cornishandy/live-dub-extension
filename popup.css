@@ -7,3 +7,6 @@ header { padding-top: 13px; padding-bottom: 13px; } main { padding-top: 11px; } 
 
 .modeLabel { margin-top: 12px; }
 html { height: 600px; overflow: hidden; } body { height: 600px; }
+
+/* Gemini Live additions: voice row, refresh toggle and the live session line. */
+#geminiVoiceRow { margin-top: 13px; } label.check { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; cursor: pointer; } input[type="checkbox"] { accent-color: #56ddba; width: 14px; height: 14px; margin: 0; } .sessionInfo { color: #8fa6b0; font-size: 10px; margin: 2px 0 0; display: flex; align-items: center; gap: 8px; } .sessionInfo .textButton { padding: 2px 4px; font-size: 10px; color: #71d7bb; }

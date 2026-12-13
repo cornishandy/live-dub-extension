@@ -1,4 +1,5 @@
 import { apiError, languages } from './config.js';
+import { createGeminiSession } from './gemini-session.js';
 let session;
 const output = document.querySelector('#translated');
 function publish(s, patch) {
@@ -14,6 +15,7 @@ async function cleanup(s) {
   clearTimeout(s.transcriptTimer);
   s.abort.abort();
   s.pc?.close();
+  s.gemini?.close();
   s.stream?.getTracks().forEach(track => track.stop());
   output.pause();
   output.srcObject = null;
@@ -27,7 +29,36 @@ async function fail(s, message) {
 function mix(options) {
   if (session) session.state.options = { ...session.state.options, original: options.original, translated: options.translated };
   if (session?.gain) session.gain.gain.setTargetAtTime(options.original / 100, session.context.currentTime, 0.02);
+  if (session?.translatedGain) session.translatedGain.gain.setTargetAtTime(options.translated / 100, session.context.currentTime, 0.02);
   output.volume = options.translated / 100;
+}
+function transcribe(s, text) {
+  s.state.transcript = (s.state.transcript + text).slice(-1600);
+  if (!s.transcriptTimer) s.transcriptTimer = setTimeout(() => { s.transcriptTimer = null; publish(s, {}); }, 150);
+}
+async function startGemini(s, message) {
+  if (s.closed) return; // Failed or timed out while the audio context was resuming.
+  const listening = `Listening · ${languages[message.options.sourceLanguage || 'ko'].name} → English`;
+  s.stream.getAudioTracks().forEach(track => track.addEventListener('ended', () => fail(s, 'Tab capture ended. Start again to reconnect.')));
+  s.gemini = createGeminiSession({
+    context: s.context, source: s.source, destination: s.translatedGain,
+    token: message.token, setup: message.setup, rotation: message.rotation,
+    WebSocketImpl: WebSocket, AudioWorkletNodeImpl: globalThis.AudioWorkletNode,
+    // Each rolling session gets its own single-use token from the worker; the key never comes here.
+    requestToken: async context => {
+      const reply = await chrome.runtime.sendMessage({ target: 'worker', type: 'gemini-token', context });
+      if (!reply?.token) throw new Error(reply?.error || 'Could not refresh the Gemini session.');
+      return reply;
+    },
+    events: {
+      live: info => { if (s.closed) return; clearTimeout(s.timeout); publish(s, { phase: 'live', message: listening, session: info }); },
+      info: info => { if (!s.closed) publish(s, { session: info }); },
+      transcript: text => transcribe(s, text),
+      turn: () => { if (s.state.transcript && !s.state.transcript.endsWith('\n')) s.state.transcript += '\n'; },
+      error: text => fail(s, text),
+    },
+  });
+  await s.gemini.start();
 }
 async function start(message) {
   const s = session = { closed: false, abort: new AbortController(), state: { phase: 'connecting', message: 'Capturing this tab…', tabId: message.tabId, title: message.title, options: message.options, transcript: '' } };
@@ -37,9 +68,16 @@ async function start(message) {
     if (s.closed) { s.stream.getTracks().forEach(t => t.stop()); return; }
     s.context = new AudioContext({ latencyHint: 'interactive' });
     s.gain = s.context.createGain();
-    s.context.createMediaStreamSource(s.stream).connect(s.gain).connect(s.context.destination);
+    s.source = s.context.createMediaStreamSource(s.stream);
+    s.source.connect(s.gain).connect(s.context.destination);
+    if (message.provider === 'gemini') {
+      // English speech gets its own gain, fully independent of the original-audio gain.
+      s.translatedGain = s.context.createGain();
+      s.translatedGain.connect(s.context.destination);
+    }
     mix(s.state.options);
     await s.context.resume();
+    if (message.provider === 'gemini') return await startGemini(s, message);
     const pc = s.pc = new RTCPeerConnection();
     // Send the raw capture, BEFORE the local volume mixer. English playback is
     // in this offscreen document, not the source tab, so it cannot feed back.
@@ -92,5 +130,6 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (session && !session.closed) { reply({ error: 'Audio already running.' }); return; }
     void start(message);
   } else if (message.type === 'mix') mix(message.options);
+  else if (message.type === 'rotate') session?.gemini?.rotate();
   reply({ ok: true });
 });
