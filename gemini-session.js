@@ -33,7 +33,7 @@ export function createGeminiSession({
   const playback = new PlaybackQueue(context, destination);
   const legs = new Set();
   const timers = new Set();
-  let active = null, next = null, closed = false, opened = 0, number = 0, buffered = [], tail = '', manual = false, blockedUntil = 0, nodes = [];
+  let active = null, next = null, retiring = null, closed = false, opened = 0, number = 0, buffered = [], tail = '', manual = false, blockedUntil = 0, nodes = [];
 
   const later = (fn, ms) => {
     const id = clock.setTimeout(() => { timers.delete(id); fn(); }, ms);
@@ -52,7 +52,7 @@ export function createGeminiSession({
   }
 
   function open(tokenValue, setupValue) {
-    const leg = { id: ++opened, ws: new WebSocketImpl(geminiSocketURL(tokenValue)), ready: false, lastOutputAt: now() };
+    const leg = { id: ++opened, ws: new WebSocketImpl(geminiSocketURL(tokenValue)), ready: false, lastOutputAt: now(), outbox: [] };
     legs.add(leg);
     leg.ws.binaryType = 'arraybuffer';
     leg.ws.onopen = () => send(leg, { setup: setupValue });
@@ -62,14 +62,41 @@ export function createGeminiSession({
     leg.setupTimer = later(() => ended(leg, {}, 'Gemini Live did not finish connecting. Check your network and start again.'), t.setupMs);
     return leg;
   }
+  function emitContent(leg, content) {
+    for (const part of content.modelTurn?.parts || []) {
+      const audio = part.inlineData;
+      if (!audio?.data || !/^audio\/pcm/i.test(audio.mimeType || 'audio/pcm')) continue;
+      playback.play(decodeAudioChunk(audio.data), sampleRateOf(audio.mimeType, config.outputRate), leg.id);
+      leg.lastOutputAt = now();
+    }
+    const text = content.outputTranscription?.text;
+    if (text) {
+      leg.lastOutputAt = now();
+      tail = (tail + text).slice(-1000);
+      events.transcript?.(text);
+    }
+    if (content.interrupted) playback.clear(leg.id);
+    if (content.turnComplete || content.generationComplete) events.turn?.();
+  }
+  function drainOutbox(leg) {
+    if (!leg || !leg.outbox.length) return;
+    const queued = leg.outbox.splice(0);
+    for (const content of queued) emitContent(leg, content);
+  }
   function closeLeg(leg, reason) {
     if (!leg || leg.closing) return;
     leg.closing = true;
     for (const id of [leg.setupTimer, leg.drainIdle, leg.drainMax]) cancel(id);
     legs.delete(leg);
+    const wasRetiring = retiring === leg;
     if (active === leg) active = null;
     if (next === leg) next = null;
+    if (wasRetiring) retiring = null;
     try { leg.ws.close(1000, reason); } catch {}
+    if (wasRetiring && !closed) {
+      drainOutbox(active);
+      tick();
+    }
   }
   function ended(leg, event = {}, message = geminiCloseError(event.code, event.reason)) {
     if (closed || leg.closing) return;
@@ -91,22 +118,20 @@ export function createGeminiSession({
     if (message.goAway && leg === active) goAway(leg, message.goAway.timeLeft);
     const content = message.serverContent;
     if (content) {
-      for (const part of content.modelTurn?.parts || []) {
-        const audio = part.inlineData;
-        if (!audio?.data || !/^audio\/pcm/i.test(audio.mimeType || 'audio/pcm')) continue;
-        playback.play(decodeAudioChunk(audio.data), sampleRateOf(audio.mimeType, config.outputRate), leg.id);
-        leg.lastOutputAt = now();
+      if (leg === active && retiring) {
+        leg.outbox.push(content);
+        if (content.modelTurn?.parts?.some(p => p.inlineData?.data) || content.outputTranscription?.text) {
+          leg.lastOutputAt = now();
+        }
+      } else {
+        emitContent(leg, content);
       }
-      const text = content.outputTranscription?.text;
-      if (text) {
-        leg.lastOutputAt = now();
-        tail = (tail + text).slice(-1000);
-        events.transcript?.(text);
-      }
-      if (content.interrupted) playback.clear(leg.id);
-      if (content.turnComplete || content.generationComplete) events.turn?.();
     }
     if (leg.retired) {
+      if (content && (content.turnComplete || content.generationComplete)) {
+        closeLeg(leg, 'rotated');
+        return;
+      }
       cancel(leg.drainIdle);
       leg.drainIdle = later(() => closeLeg(leg, 'rotated'), t.drainIdleMs);
     }
@@ -137,7 +162,7 @@ export function createGeminiSession({
   }
 
   function prepare() {
-    if (closed || next || now() < blockedUntil) return;
+    if (closed || next || retiring || now() < blockedUntil) return;
     const pending = next = { pending: true };
     Promise.resolve()
       .then(() => requestToken(recapText(tail)))
@@ -184,6 +209,7 @@ export function createGeminiSession({
   }
   function retire(leg) {
     leg.retired = true;
+    retiring = leg;
     send(leg, { realtimeInput: { audioStreamEnd: true } }); // Flush the last utterance on the old socket.
     leg.drainIdle = later(() => closeLeg(leg, 'rotated'), t.drainIdleMs);
     leg.drainMax = later(() => closeLeg(leg, 'rotated'), t.drainMaxMs);
@@ -249,7 +275,7 @@ export function createGeminiSession({
     for (const id of timers) clock.clearTimeout(id);
     timers.clear();
     for (const leg of [...legs]) closeLeg(leg, 'stopped');
-    active = next = null;
+    active = next = retiring = null;
     buffered = [];
     release();
     playback.clear();

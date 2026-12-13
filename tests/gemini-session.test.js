@@ -355,3 +355,37 @@ test('ScriptProcessor fallback encodes capture when AudioWorklet is unavailable'
   h.session.close();
   assert.equal(node.onaudioprocess, null);
 });
+
+test('handoff buffers replacement output while the retiring socket drains so dialogue stays in order', async () => {
+  const h = harness({ auto: true });
+  await h.session.start();
+  await tick();
+  h.clock.advance(1000);
+  h.session.rotate();
+  await tick();
+  // New socket replies before retiring socket finishes its previous line.
+  h.sockets[1].reply({ serverContent: { outputTranscription: { text: '1' } } });
+  h.sockets[0].reply({ serverContent: { outputTranscription: { text: '0' }, turnComplete: true } });
+  assert.deepEqual(h.events.transcript, ['0', '1']);
+  h.session.close();
+});
+
+test('rotate waits until a retiring socket finishes draining so at most two sockets are ever open', async () => {
+  const h = harness({ auto: true });
+  await h.session.start();
+  await tick();
+  h.clock.advance(1000);
+  h.session.rotate();
+  await tick();
+  // Calling rotate again while sockets[0] is still draining must not open a third socket.
+  h.session.rotate();
+  await tick();
+  assert.equal(h.maxOpen(), 2);
+  assert.equal(h.sockets.length, 2);
+  // Once the retiring socket finishes draining, the queued refresh proceeds cleanly.
+  h.sockets[0].reply({ serverContent: { turnComplete: true } });
+  await tick();
+  assert.equal(h.maxOpen(), 2);
+  assert.equal(h.sockets.length, 3);
+  h.session.close();
+});
